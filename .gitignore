@@ -1,0 +1,6 @@
+# Local configuration containing sensitive subscription URL and password
+config.json
+config.json.tmp
+
+# Build outputs (publish binaries via GitHub Releases)
+*.exe

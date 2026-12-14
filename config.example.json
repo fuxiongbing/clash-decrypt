@@ -1,0 +1,9 @@
+{
+  "subscription_url": "https://example.com/link/your-subscription-token?clash=2",
+  "login_password": "",
+  "port": 18080,
+  "fallback_proxy": "http://127.0.0.1:7897",
+  "prefer_proxy": false,
+  "allow_lan": false,
+  "hide_tray": false
+}
