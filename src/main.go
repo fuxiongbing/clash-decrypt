@@ -340,6 +340,18 @@ func (s *relayServer) fetchAndDecrypt(ctx context.Context, userAgent string) (*f
 	}
 }
 
+func (s *relayServer) hasInflightFetch() bool {
+	s.fetchMu.Lock()
+	defer s.fetchMu.Unlock()
+	return len(s.inflight) > 0
+}
+
+func (s *relayServer) performMemoryTrim() {
+	runtime.GC()
+	debug.FreeOSMemory()
+	trimProcessWorkingSet()
+}
+
 func (s *relayServer) scheduleMemoryTrim(delay time.Duration) {
 	s.trimMu.Lock()
 	defer s.trimMu.Unlock()
@@ -347,10 +359,37 @@ func (s *relayServer) scheduleMemoryTrim(delay time.Duration) {
 		s.trimTimer.Stop()
 	}
 	s.trimTimer = time.AfterFunc(delay, func() {
-		runtime.GC()
-		debug.FreeOSMemory()
-		trimProcessWorkingSet()
+		if s.hasInflightFetch() {
+			return
+		}
+		s.performMemoryTrim()
 	})
+}
+
+// startMemoryWatchdog trims cold pages (including Go 1.27's 32 MiB FIPS DRBG .bss scratch
+// buffer if security/DLP hooks or Windows scanners fault it into resident RAM) while idle.
+func (s *relayServer) startMemoryWatchdog() {
+	go func() {
+		// Multi-stage startup trim covers both immediate launch and delayed DLL hook scans.
+		for _, wait := range []time.Duration{2 * time.Second, 6 * time.Second, 12 * time.Second} {
+			time.Sleep(wait)
+			if !s.hasInflightFetch() {
+				s.performMemoryTrim()
+			}
+		}
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		const trimThresholdBytes = 10 << 20 // 10 MiB total working set
+		for range ticker.C {
+			if s.hasInflightFetch() {
+				continue
+			}
+			ws := getProcessWorkingSetBytes()
+			if ws == 0 || ws > trimThresholdBytes {
+				s.performMemoryTrim()
+			}
+		}
+	}()
 }
 
 func (s *relayServer) doFetchAndDecrypt(ctx context.Context, userAgent string) (*fetchResult, error) {
@@ -1179,8 +1218,11 @@ func main() {
 				srv.shutdownHTTP()
 			})
 		},
+		onAfterMenu: func() {
+			srv.scheduleMemoryTrim(3 * time.Second)
+		},
 	}
 	srv.tray = tray
-	srv.scheduleMemoryTrim(2 * time.Second)
+	srv.startMemoryWatchdog()
 	tray.runLoop(cfg.HideTray)
 }

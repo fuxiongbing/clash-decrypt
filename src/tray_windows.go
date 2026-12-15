@@ -65,6 +65,7 @@ var (
 	procGetModuleHandle     = kernel32.NewProc("GetModuleHandleW")
 	procCreateMutex         = kernel32.NewProc("CreateMutexW")
 	procSetWorkingSetSize   = kernel32.NewProc("SetProcessWorkingSetSize")
+	procGetProcessMemInfo   = kernel32.NewProc("K32GetProcessMemoryInfo")
 	procImmDisableIME       = imm32.NewProc("ImmDisableIME")
 	procGlobalAlloc         = kernel32.NewProc("GlobalAlloc")
 	procGlobalFree          = kernel32.NewProc("GlobalFree")
@@ -165,6 +166,7 @@ type trayApp struct {
 	onToggleAutoStart func(enable bool)
 	onHideTray        func(hide bool)
 	onQuit            func()
+	onAfterMenu       func()
 }
 
 var globalTray *trayApp
@@ -193,6 +195,33 @@ func openURLInBrowser(targetURL string) {
 	if err := cmd.Start(); err == nil {
 		go func() { _ = cmd.Wait() }()
 	}
+}
+
+type processMemoryCounters struct {
+	cb                         uint32
+	pageFaultCount             uint32
+	peakWorkingSetSize         uintptr
+	workingSetSize             uintptr
+	quotaPeakPagedPoolUsage    uintptr
+	quotaPagedPoolUsage        uintptr
+	quotaPeakNonPagedPoolUsage uintptr
+	quotaNonPagedPoolUsage     uintptr
+	pagefileUsage              uintptr
+	peakPagefileUsage          uintptr
+}
+
+func getProcessWorkingSetBytes() uint64 {
+	if procGetProcessMemInfo.Find() != nil {
+		return 0
+	}
+	const negOne = ^uintptr(0)
+	var pmc processMemoryCounters
+	pmc.cb = uint32(unsafe.Sizeof(pmc))
+	r, _, _ := procGetProcessMemInfo.Call(negOne, uintptr(unsafe.Pointer(&pmc)), uintptr(pmc.cb))
+	if r == 0 {
+		return 0
+	}
+	return uint64(pmc.workingSetSize)
 }
 
 func trimProcessWorkingSet() {
@@ -369,6 +398,9 @@ func (t *trayApp) showContextMenu() {
 	procSetForegroundWindow.Call(t.hwnd)
 	procTrackPopupMenu.Call(hMenu, tpmRightButton|tpmBottomAlign, uintptr(pt.x), uintptr(pt.y), 0, t.hwnd, 0)
 	procPostMessage.Call(t.hwnd, 0, 0, 0)
+	if t.onAfterMenu != nil {
+		t.onAfterMenu()
+	}
 }
 
 func (t *trayApp) quit() {
